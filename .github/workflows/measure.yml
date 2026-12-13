@@ -3,9 +3,13 @@ name: measure
 on:
   workflow_dispatch:
     inputs:
-      cnis:
-        description: Network plugins, as a JSON list
-        default: '["kindnet", "calico", "cilium"]'
+      arms:
+        description: >-
+          What to measure, as a JSON list of {"cni": ..., "kindnetd": ...}. kindnetd is for
+          kindnet and kindnet-gvisor only: left out it is the image kind ships; "base" and "pr458" are
+          the rebuilds of kindnetd/Dockerfile with kube-network-policies' NRI resolver on, at the
+          commit pull request 458 branched from and at its head
+        default: '[{"cni": "kindnet"}, {"cni": "calico"}, {"cni": "cilium"}]'
       runs:
         description: Run numbers, as a JSON list (one fresh cluster each)
         default: '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]'
@@ -17,37 +21,100 @@ on:
         description: Pods per run that wait at the gate first
         type: number
         default: 5
+      base_rev:
+        description: kube-network-policies commit pull request 458 branched from (kindnetd "base")
+        default: f2b341915cb8a0f1fc40be9368c0afe19eaf62c2
+      pr_rev:
+        description: kube-network-policies pull request 458's head commit (kindnetd "pr458"); the build fails if the pull request has moved
+        default: 02985d1405b1856dcaeb378e8700a7619a2da857
 
 permissions:
   contents: read
 
 jobs:
+  # kindnetd rebuilt from the source kind v0.33.0 ships it from, with the NRI
+  # resolver switched on, once per variant, and handed to the measuring jobs as
+  # a Docker image archive.
+  build:
+    name: kindnetd ${{ matrix.variant }}
+    if: ${{ contains(inputs.arms, 'kindnetd') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, pr458]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        env:
+          VARIANT: ${{ matrix.variant }}
+          BASE_REV: ${{ inputs.base_rev }}
+          PR_REV: ${{ inputs.pr_rev }}
+        run: |
+          for rev in "$BASE_REV" "$PR_REV"; do
+            case "$rev" in *[!0-9a-f]* | "") echo "::error::not a commit: $rev"; exit 1 ;; esac
+            [ "${#rev}" -eq 40 ] || { echo "::error::not a full commit: $rev"; exit 1; }
+          done
+          if [ "$VARIANT" = base ]; then
+            fetch="$BASE_REV"; rev="$BASE_REV"
+          else
+            fetch=refs/pull/458/head; rev="$PR_REV"
+          fi
+          docker build --progress=plain -t "netpol-kindnetd:$VARIANT" \
+            --build-arg "VARIANT=$VARIANT" --build-arg "KNP_FETCH=$fetch" --build-arg "KNP_REV=$rev" kindnetd
+          mkdir -p image
+          docker save -o "image/kindnetd-$VARIANT.tar" "netpol-kindnetd:$VARIANT"
+          ls -l image
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kindnetd-${{ matrix.variant }}
+          path: image/
+          retention-days: 7
+
   measure:
-    name: ${{ matrix.cni }} ${{ matrix.run }}
+    name: ${{ matrix.arm.cni }}${{ matrix.arm.kindnetd && format('-{0}', matrix.arm.kindnetd) || '' }} ${{ matrix.run }}
+    needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      LABEL: ${{ matrix.arm.cni }}${{ matrix.arm.kindnetd && format('-{0}', matrix.arm.kindnetd) || '' }}
     strategy:
       fail-fast: false
       # The account runs other repositories' CI too: leave it room.
       max-parallel: 10
       matrix:
-        cni: ${{ fromJSON(inputs.cnis) }}
+        arm: ${{ fromJSON(inputs.arms) }}
         run: ${{ fromJSON(inputs.runs) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ matrix.arm.kindnetd }}
+        with:
+          name: kindnetd-${{ matrix.arm.kindnetd }}
+          path: image
+      - name: Load the kindnetd image
+        if: ${{ matrix.arm.kindnetd }}
+        env:
+          KINDNETD: ${{ matrix.arm.kindnetd }}
+        run: docker load -i "image/kindnetd-$KINDNETD.tar"
       - name: Measure
         env:
-          CNI: ${{ matrix.cni }}
-          OUT: out/${{ matrix.cni }}-${{ matrix.run }}
+          CNI: ${{ matrix.arm.cni }}
+          KINDNETD: ${{ matrix.arm.kindnetd }}
+          OUT: out/${{ env.LABEL }}-${{ matrix.run }}
           PODS: ${{ inputs.pods }}
           GATED: ${{ inputs.gated }}
         run: ./run.sh "$CNI"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: result-${{ matrix.cni }}-${{ matrix.run }}
+          name: result-${{ env.LABEL }}-${{ matrix.run }}
           path: out/
           retention-days: 90
 

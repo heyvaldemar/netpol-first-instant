@@ -97,6 +97,11 @@ def settled_never(job):
         f.write("never\n")
 
 
+def nri_absent(job):
+    with open(os.path.join(job, "env.txt"), "a") as f:
+        f.write("nri=absent\n")
+
+
 def never_held(d):
     # Every attempt after the first answer answers too: still out at the end.
     first = min(a["start_ms"] for a in d["attempts"] if a["result"] in OUT_OK)
@@ -117,6 +122,7 @@ PLANTS = [
     ("a pod still getting out at its last attempt", "kindnet-1",
      lambda j: edit_log(j, "first-2", never_held)),
     ("a run whose settled pod was never blocked", "cilium-1", settled_never),
+    ("a run whose kindnetd never reached the container runtime", "kindnet-1", nri_absent),
 ]
 
 

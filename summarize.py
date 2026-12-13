@@ -137,6 +137,10 @@ def job_numbers(job):
         problems.append("no control result")
     elif not (control["outside"]["got_out"] and control["internet"]["got_out"]):
         problems.append("the control pod did not reach both destinations")
+    # A kindnetd built to listen to the container runtime that never did is the
+    # release's behaviour under another name: it measures nothing.
+    if "nri=absent" in env.split():
+        problems.append("the NRI plugin never connected to the runtime")
     return {"job": os.path.basename(os.path.normpath(job)), "cni": cni, "env": env,
             "settled_tries": settled, "valid": not problems, "problems": problems, "pods": pods}
 

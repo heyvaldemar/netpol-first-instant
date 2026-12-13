@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Wire kube-network-policies' NRI pod IP resolver into kindnetd's main.go.
+
+    wire_nri.py base|pr458 cmd/kindnetd/main.go
+
+kind v0.33.0's kindnetd builds kube-network-policies' controller from the
+apiserver's view of the pods only. The two variants hand it the NRI resolver
+the way kube-network-policies' own binary does at the commit they are built
+against:
+
+    base   the commit the pull request branched from: the NRI resolver is the
+           local resolver, NewNRIResolver(ctx, node, namespaces).
+    pr458  the pull request's head: NewNRIResolver also gets the apiserver
+           resolver, and the resolver is also an evaluator, which is what
+           adds a new pod's IP to the dataplane before its containers start.
+
+Every anchor must be found exactly once, or this stops: a main.go that is not
+the one this was written against is never half-patched.
+"""
+import sys
+
+variant, path = sys.argv[1], sys.argv[2]
+if variant not in ("base", "pr458"):
+    raise SystemExit("variant must be base or pr458")
+pr = variant == "pr458"
+
+src = open(path).read()
+
+
+def swap(old, new):
+    global src
+    if src.count(old) != 1:
+        raise SystemExit("anchor not found exactly once: %r" % old.splitlines()[0])
+    src = src.replace(old, new)
+
+
+swap('\t"sigs.k8s.io/kube-network-policies/pkg/podinfo"\n',
+     '\t"sigs.k8s.io/kube-network-policies/pkg/podinfo"\n'
+     '\t"sigs.k8s.io/kube-network-policies/pkg/podinfo/nri"\n')
+
+swap('''		podInfoProvider := podinfo.NewInformerProvider(
+			podInformer,
+			informersFactory.Core().V1().Namespaces(),
+			nodeInformer,
+			[]podinfo.IPResolver{informerResolver},
+		)
+''', '''		// The node resource interface tells kube-network-policies about a pod's IPs
+		// from the container runtime, before the pod's containers start.
+		var localResolver podinfo.LocalResolver
+''' + ('''		var nriEvaluator api.PolicyEvaluator
+''' if pr else '') + '''		nriIPResolver, err := nri.NewNRIResolver(ctx, nodeName, informersFactory.Core().V1().Namespaces()''' + (', informerResolver' if pr else '') + ''')
+		if err != nil {
+			klog.Infof("failed to create NRI plugin, using apiserver information only: %v", err)
+		} else {
+			localResolver = nriIPResolver
+''' + ('''			nriEvaluator = nriIPResolver
+''' if pr else '') + '''		}
+		podInfoProvider, err := podinfo.NewInformerProvider(
+			podInformer,
+			informersFactory.Core().V1().Namespaces(),
+			nodeInformer,
+			localResolver,
+			[]podinfo.IPResolver{informerResolver},
+		)
+		if err != nil {
+			klog.Fatalf("Failed to create pod info provider: %v", err)
+		}
+''')
+
+if pr:
+    swap('''		policyEngine := networkpolicy.NewPolicyEngine(
+			podInfoProvider,
+			[]api.PolicyEvaluator{stdNetPolEvaluator},
+		)
+''', '''		evaluators := []api.PolicyEvaluator{stdNetPolEvaluator}
+		if nriEvaluator != nil {
+			// It never decides about a packet; it tells the dataplane which IPs to process.
+			evaluators = append(evaluators, nriEvaluator)
+		}
+		policyEngine := networkpolicy.NewPolicyEngine(podInfoProvider, evaluators)
+''')
+
+open(path, "w").write(src)

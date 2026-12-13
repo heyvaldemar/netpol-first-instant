@@ -17,3 +17,20 @@ gh workflow run measure.yml
 ```
 
 Results are the workflow runs' artifacts and summaries.
+
+`kindnetd/` rebuilds kindnetd, the plugin kind ships, from the source of kind
+v0.33.0 with [kube-network-policies](https://github.com/kubernetes-sigs/kube-network-policies)'
+node resource interface (NRI) resolver switched on, at one named commit, so a
+change to kube-network-policies can be measured next to the image kind ships:
+
+```bash
+gh workflow run measure.yml -f runs='[1]' -f arms='[
+  {"cni": "kindnet"},
+  {"cni": "kindnet", "kindnetd": "base"},
+  {"cni": "kindnet", "kindnetd": "pr458"}]'
+```
+
+`base` is the commit [kubernetes-sigs/kube-network-policies#458](https://github.com/kubernetes-sigs/kube-network-policies/pull/458)
+branched from, `pr458` its head; the build fails if the pull request has moved
+from the commit the run was told to expect. A run whose kindnetd never reached
+the container runtime is not counted.

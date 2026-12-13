@@ -22,8 +22,16 @@ GATED="${GATED:-5}"
 case "$CNI" in kindnet | kindnet-gvisor | calico | cilium) ;; *) echo "unknown CNI: $CNI" >&2; exit 2 ;; esac
 case "$PODS$GATED" in *[!0-9]*) echo "PODS and GATED must be whole numbers" >&2; exit 2 ;; esac
 case "${OUT:-}" in *..* | /* | *[!A-Za-z0-9._/-]*) echo "OUT must be a relative path inside the checkout" >&2; exit 2 ;; esac
+# KINDNETD: empty is the kindnetd image kind ships. base and pr458 are the two
+# kindnetd images kindnetd/Dockerfile builds, with kube-network-policies' NRI
+# resolver switched on, at the commit a pull request branched from and at its head.
+# The caller has loaded the image as netpol-kindnetd:<name> into the local Docker.
+KINDNETD="${KINDNETD:-}"
+case "$KINDNETD" in "" | base | pr458) ;; *) echo "unknown KINDNETD: $KINDNETD" >&2; exit 2 ;; esac
+case "$CNI" in kindnet | kindnet-gvisor) ;; *) if [ -n "$KINDNETD" ]; then echo "KINDNETD is for kindnet only" >&2; exit 2; fi ;; esac
+LABEL="$CNI${KINDNETD:+-$KINDNETD}"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-OUT="$(mkdir -p "$ROOT/${OUT:-out/$CNI}" && cd "$ROOT/${OUT:-out/$CNI}" && pwd)"
+OUT="$(mkdir -p "$ROOT/${OUT:-out/$LABEL}" && cd "$ROOT/${OUT:-out/$LABEL}" && pwd)"
 CLUSTER=probe
 IMAGE=netpol-probe:local
 
@@ -52,7 +60,7 @@ fetch kubectl https://dl.k8s.io/release/v1.37.1/bin/linux/amd64/kubectl \
   65691ff77eb6fa44c908b77a1082c9f092c3b9733b5cefabec0d1104890e21a8
 
 {
-  echo "cni=$CNI runtime=$RUNTIME pods=$PODS gated=$GATED"
+  echo "cni=$LABEL runtime=$RUNTIME pods=$PODS gated=$GATED"
   echo "kernel=$(uname -r)"
   echo "os=$(grep -m1 "^PRETTY_NAME=" /etc/os-release | cut -d= -f2-)"
   echo "docker=$(docker version --format '{{.Server.Version}}')"
@@ -73,6 +81,31 @@ case "$CNI" in
 esac
 log "creating the cluster ($CNI)"
 kind create cluster --config "$cfg" --name "$CLUSTER" --wait 0s
+
+if [ -n "$KINDNETD" ]; then
+  img="netpol-kindnetd:$KINDNETD"
+  log "swapping kindnetd for $img"
+  docker image inspect "$img" >/dev/null
+  kind load docker-image "$img" --name "$CLUSTER" >/dev/null
+  kubectl -n kube-system patch ds/kindnet -p \
+    "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"kindnet-cni\",\"image\":\"$img\",\"imagePullPolicy\":\"Never\"}]}}}}" >/dev/null
+  kubectl -n kube-system rollout status ds/kindnet --timeout=3m
+  {
+    echo "kindnetd=$KINDNETD"
+    echo "kindnetd_knp_rev=$(docker image inspect -f '{{index .Config.Labels "netpol.kindnetd.knp-rev"}}' "$img")"
+    echo "kindnetd_kind_rev=$(docker image inspect -f '{{index .Config.Labels "netpol.kindnetd.kind-rev"}}' "$img")"
+  } >> "$OUT/env.txt"
+  # A kindnetd that never reached the runtime falls back to the apiserver's view
+  # of the pods, which is the release's behaviour: such a run measures nothing.
+  nri=absent
+  for _ in $(seq 1 30); do
+    klog="$(kubectl -n kube-system logs ds/kindnet 2>/dev/null || true)"
+    case "$klog" in *"Synchronized state with the runtime"*) nri=connected; break ;; esac
+    sleep 2
+  done
+  echo "nri=$nri" >> "$OUT/env.txt"
+  log "NRI plugin: $nri"
+fi
 
 case "$CNI" in
   calico)
@@ -136,6 +169,16 @@ EOF
 fi
 kubectl wait --for=condition=Ready node --all --timeout=6m
 kubectl -n kube-system rollout status deploy/coredns --timeout=6m
+case "$CNI" in
+  kindnet | kindnet-gvisor)
+    # Which kindnetd ran: the image, its digest as the node holds it, and the runtime it listens to.
+    {
+      echo "kindnet_image=$(kubectl -n kube-system get ds/kindnet -o jsonpath='{.spec.template.spec.containers[0].image}')"
+      echo "kindnet_imageID=$(kubectl -n kube-system get pod -l app=kindnet -o jsonpath='{range .items[*]}{.status.containerStatuses[0].imageID}{","}{end}')"
+      echo "containerd=$(docker exec "$(kind get nodes --name "$CLUSTER")" containerd --version | cut -d' ' -f1-3 | tr ' ' '_')"
+    } >> "$OUT/env.txt"
+    ;;
+esac
 kubectl -n kube-system get pods -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.image}{"\n"}{end}{end}' | sort -u > "$OUT/images.txt"
 kubectl version | tail -1 >> "$OUT/env.txt"
 
