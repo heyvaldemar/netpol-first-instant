@@ -66,7 +66,7 @@ fetch kubectl https://dl.k8s.io/release/v1.37.1/bin/linux/amd64/kubectl \
   echo "os=$(grep -m1 "^PRETTY_NAME=" /etc/os-release | cut -d= -f2-)"
   echo "docker=$(docker version --format '{{.Server.Version}}')"
   kind version
-  kubectl version --client | head -1
+  kubectl version --client | sed -n 1p
 } > "$OUT/env.txt"
 cat "$OUT/env.txt"
 
@@ -159,7 +159,7 @@ if [ "$RUNTIME" = gvisor ]; then
   docker cp "$OUT/gvisor/gvisor-bin" "$node:/usr/local/bin/"
   docker exec "$node" sh -c 'printf "[runsc_config]\n  systemd-cgroup = \"true\"\n" > /etc/containerd/runsc.toml'
   docker exec "$node" sh -c 'chmod 755 /usr/local/bin/runsc /usr/local/bin/containerd-shim-runsc-v1 /usr/local/bin/gvisor-bin/* && systemctl restart containerd'
-  echo "runsc=$(docker exec "$node" runsc --version | head -1)" >> "$OUT/env.txt"
+  echo "runsc=$(docker exec "$node" runsc --version | sed -n 1p)" >> "$OUT/env.txt"
   rm -rf "$OUT/gvisor" "$OUT/gvisor.tar.bz2"
   kubectl apply -f - >/dev/null <<'EOF'
 apiVersion: node.k8s.io/v1
