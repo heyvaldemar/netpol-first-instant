@@ -24,10 +24,11 @@ case "$PODS$GATED" in *[!0-9]*) echo "PODS and GATED must be whole numbers" >&2;
 case "${OUT:-}" in *..* | /* | *[!A-Za-z0-9._/-]*) echo "OUT must be a relative path inside the checkout" >&2; exit 2 ;; esac
 # KINDNETD: empty is the kindnetd image kind ships. base and pr458 are the two
 # kindnetd images kindnetd/Dockerfile builds, with kube-network-policies' NRI
-# resolver switched on, at the commit a pull request branched from and at its head.
+# resolver switched on, at the commit a pull request branched from and at its head;
+# the -strict ones have the controller's StrictMode on as well.
 # The caller has loaded the image as netpol-kindnetd:<name> into the local Docker.
 KINDNETD="${KINDNETD:-}"
-case "$KINDNETD" in "" | base | pr458) ;; *) echo "unknown KINDNETD: $KINDNETD" >&2; exit 2 ;; esac
+case "$KINDNETD" in "" | base | pr458 | base-strict | pr458-strict) ;; *) echo "unknown KINDNETD: $KINDNETD" >&2; exit 2 ;; esac
 case "$CNI" in kindnet | kindnet-gvisor) ;; *) if [ -n "$KINDNETD" ]; then echo "KINDNETD is for kindnet only" >&2; exit 2; fi ;; esac
 LABEL="$CNI${KINDNETD:+-$KINDNETD}"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -342,6 +343,17 @@ case "$CNI" in
   cilium) kubectl -n kube-system logs ds/cilium -c cilium-agent --timestamps --tail=5000 > "$OUT/cni.log" 2>&1 || true ;;
 esac
 docker logs outside > "$OUT/outside.log" 2>&1 || true
+# StrictMode starts a second runner that logs each time it enforces the policies
+# on existing connections: a -strict kindnetd that never logged it was not strict.
+case "$KINDNETD" in
+  *-strict)
+    if grep -q 'Enforcing firewall policies on existing connections' "$OUT/cni.log"; then
+      echo "strict=enforcer-ran" >> "$OUT/env.txt"
+    else
+      echo "strict=absent" >> "$OUT/env.txt"
+    fi
+    ;;
+esac
 gzip -f "$OUT/cni.log" "$OUT/outside.log"
 rm -f "$OUT/calico.yaml" "$OUT/calico-kind.yaml"
 

@@ -141,6 +141,8 @@ def job_numbers(job):
     # release's behaviour under another name: it measures nothing.
     if "nri=absent" in env.split():
         problems.append("the NRI plugin never connected to the runtime")
+    if "strict=absent" in env.split():
+        problems.append("a strict-mode kindnetd that never enforced on existing connections")
     return {"job": os.path.basename(os.path.normpath(job)), "cni": cni, "env": env,
             "settled_tries": settled, "valid": not problems, "problems": problems, "pods": pods}
 

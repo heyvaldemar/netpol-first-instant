@@ -14,15 +14,22 @@ against:
            resolver, and the resolver is also an evaluator, which is what
            adds a new pod's IP to the dataplane before its containers start.
 
+    base-strict, pr458-strict
+           the same, with the controller's StrictMode on, as
+           kube-network-policies' own binary runs by default: changes to the
+           network policies also reach established connections. kindnetd
+           leaves it off.
+
 Every anchor must be found exactly once, or this stops: a main.go that is not
 the one this was written against is never half-patched.
 """
 import sys
 
 variant, path = sys.argv[1], sys.argv[2]
-if variant not in ("base", "pr458"):
-    raise SystemExit("variant must be base or pr458")
-pr = variant == "pr458"
+if variant not in ("base", "pr458", "base-strict", "pr458-strict"):
+    raise SystemExit("variant must be base, pr458, base-strict or pr458-strict")
+pr = variant.startswith("pr458")
+strict = variant.endswith("-strict")
 
 src = open(path).read()
 
@@ -79,5 +86,10 @@ if pr:
 		}
 		policyEngine := networkpolicy.NewPolicyEngine(podInfoProvider, evaluators)
 ''')
+
+if strict:
+    swap('\t\tNFTableName:         "kindnet-network-policies",\n',
+         '\t\tNFTableName:         "kindnet-network-policies",\n'
+         '\t\tStrictMode:          true,\n')
 
 open(path, "w").write(src)

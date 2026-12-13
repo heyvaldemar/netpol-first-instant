@@ -10,6 +10,11 @@ on:
           the rebuilds of kindnetd/Dockerfile with kube-network-policies' NRI resolver on, at the
           commit pull request 458 branched from and at its head
         default: '[{"cni": "kindnet"}, {"cni": "calico"}, {"cni": "cilium"}]'
+      builds:
+        description: >-
+          The kindnetd variants to build, as a JSON list, for the arms that name one:
+          base, pr458, and base-strict, pr458-strict with the controller's StrictMode on
+        default: '["base", "pr458"]'
       runs:
         description: Run numbers, as a JSON list (one fresh cluster each)
         default: '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]'
@@ -43,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [base, pr458]
+        variant: ${{ fromJSON(inputs.builds) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,11 +63,11 @@ jobs:
             case "$rev" in *[!0-9a-f]* | "") echo "::error::not a commit: $rev"; exit 1 ;; esac
             [ "${#rev}" -eq 40 ] || { echo "::error::not a full commit: $rev"; exit 1; }
           done
-          if [ "$VARIANT" = base ]; then
-            fetch="$BASE_REV"; rev="$BASE_REV"
-          else
-            fetch=refs/pull/458/head; rev="$PR_REV"
-          fi
+          case "$VARIANT" in
+            base | base-strict) fetch="$BASE_REV"; rev="$BASE_REV" ;;
+            pr458 | pr458-strict) fetch=refs/pull/458/head; rev="$PR_REV" ;;
+            *) echo "::error::unknown kindnetd variant: $VARIANT"; exit 1 ;;
+          esac
           docker build --progress=plain -t "netpol-kindnetd:$VARIANT" \
             --build-arg "VARIANT=$VARIANT" --build-arg "KNP_FETCH=$fetch" --build-arg "KNP_REV=$rev" kindnetd
           mkdir -p image

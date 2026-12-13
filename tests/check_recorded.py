@@ -102,6 +102,11 @@ def nri_absent(job):
         f.write("nri=absent\n")
 
 
+def strict_absent(job):
+    with open(os.path.join(job, "env.txt"), "a") as f:
+        f.write("strict=absent\n")
+
+
 def never_held(d):
     # Every attempt after the first answer answers too: still out at the end.
     first = min(a["start_ms"] for a in d["attempts"] if a["result"] in OUT_OK)
@@ -123,6 +128,7 @@ PLANTS = [
      lambda j: edit_log(j, "first-2", never_held)),
     ("a run whose settled pod was never blocked", "cilium-1", settled_never),
     ("a run whose kindnetd never reached the container runtime", "kindnet-1", nri_absent),
+    ("a run whose strict-mode kindnetd never enforced on existing connections", "kindnet-1", strict_absent),
 ]
 
 

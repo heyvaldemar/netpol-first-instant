@@ -7,6 +7,9 @@
 #   docker build --build-arg VARIANT=base  --build-arg KNP_FETCH=<sha> --build-arg KNP_REV=<sha> kindnetd
 #   docker build --build-arg VARIANT=pr458 --build-arg KNP_FETCH=refs/pull/458/head --build-arg KNP_REV=<sha> kindnetd
 #
+# VARIANT base-strict and pr458-strict are the same two with the controller's
+# StrictMode on, as kube-network-policies' own binary runs it.
+#
 # KNP_FETCH is what to fetch from kubernetes-sigs/kube-network-policies, KNP_REV
 # the commit it must turn out to be: a pull request that moves fails the build
 # instead of being measured under the old name.
@@ -34,7 +37,7 @@ RUN git init -q . \
  && test "$(git rev-parse HEAD)" = "$KNP_REV"
 COPY wire_nri.py /wire_nri.py
 WORKDIR /kind/images/kindnetd
-RUN python3 /wire_nri.py "$VARIANT" cmd/kindnetd/main.go && git -C /kind diff --stat
+RUN python3 /wire_nri.py "$VARIANT" cmd/kindnetd/main.go && git -C /kind diff -U1
 ENV CGO_ENABLED=0 GOFLAGS=-mod=mod GOTOOLCHAIN=local
 RUN go mod edit -replace=sigs.k8s.io/kube-network-policies=/knp \
  && go mod tidy \
