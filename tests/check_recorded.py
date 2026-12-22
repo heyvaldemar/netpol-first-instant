@@ -102,6 +102,11 @@ def nri_absent(job):
         f.write("nri=absent\n")
 
 
+def netns_unseen(job):
+    with open(os.path.join(job, "env.txt"), "a") as f:
+        f.write("netns=unseen\n")
+
+
 def strict_absent(job):
     with open(os.path.join(job, "env.txt"), "a") as f:
         f.write("strict=absent\n")
@@ -128,6 +133,7 @@ PLANTS = [
      lambda j: edit_log(j, "first-2", never_held)),
     ("a run whose settled pod was never blocked", "cilium-1", settled_never),
     ("a run whose kindnetd never reached the container runtime", "kindnet-1", nri_absent),
+    ("a run whose resolver could not see the pods' network namespaces", "kindnet-1", netns_unseen),
     ("a run whose strict-mode kindnetd never enforced on existing connections", "kindnet-1", strict_absent),
 ]
 

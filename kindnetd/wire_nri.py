@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Wire kube-network-policies' NRI pod IP resolver into kindnetd's main.go.
 
-    wire_nri.py base|pr458 cmd/kindnetd/main.go
+    wire_nri.py base|pr458|base465|pr465 cmd/kindnetd/main.go
 
 kind v0.33.0's kindnetd builds kube-network-policies' controller from the
-apiserver's view of the pods only. The two variants hand it the NRI resolver
+apiserver's view of the pods only. The variants hand it the NRI resolver
 the way kube-network-policies' own binary does at the commit they are built
 against:
 
@@ -13,8 +13,14 @@ against:
     pr458  the pull request's head: NewNRIResolver also gets the apiserver
            resolver, and the resolver is also an evaluator, which is what
            adds a new pod's IP to the dataplane before its containers start.
+    base465
+           the commit pull request 465 branched from, wired like base.
+    pr465  pull request 465's head: the pod informer the evaluator reads is
+           wrapped with podinfo.NewLocalPodInformer, and the resolver's
+           SetOnChange calls the controller's SyncPodIPSets, in the order
+           cmd/kube-network-policies/standard/main.go does it.
 
-    base-strict, pr458-strict
+    base-strict, pr458-strict, base465-strict, pr465-strict
            the same, with the controller's StrictMode on, as
            kube-network-policies' own binary runs by default: changes to the
            network policies also reach established connections. kindnetd
@@ -26,10 +32,12 @@ the one this was written against is never half-patched.
 import sys
 
 variant, path = sys.argv[1], sys.argv[2]
-if variant not in ("base", "pr458", "base-strict", "pr458-strict"):
-    raise SystemExit("variant must be base, pr458, base-strict or pr458-strict")
-pr = variant.startswith("pr458")
-strict = variant.endswith("-strict")
+name, _, suffix = variant.partition("-")
+if name not in ("base", "pr458", "base465", "pr465") or variant not in (name, name + "-strict"):
+    raise SystemExit("variant must be base, pr458, base465 or pr465, with or without -strict")
+pr = name == "pr458"
+overlay = name == "pr465"
+strict = suffix == "strict"
 
 src = open(path).read()
 
@@ -55,14 +63,20 @@ swap('''		podInfoProvider := podinfo.NewInformerProvider(
 		// from the container runtime, before the pod's containers start.
 		var localResolver podinfo.LocalResolver
 ''' + ('''		var nriEvaluator api.PolicyEvaluator
-''' if pr else '') + '''		nriIPResolver, err := nri.NewNRIResolver(ctx, nodeName, informersFactory.Core().V1().Namespaces()''' + (', informerResolver' if pr else '') + ''')
+''' if pr else '') + ('''		var nriSets *nri.NRIResolver
+''' if overlay else '') + '''		nriIPResolver, err := nri.NewNRIResolver(ctx, nodeName, informersFactory.Core().V1().Namespaces()''' + (', informerResolver' if pr else '') + ''')
 		if err != nil {
 			klog.Infof("failed to create NRI plugin, using apiserver information only: %v", err)
 		} else {
 			localResolver = nriIPResolver
 ''' + ('''			nriEvaluator = nriIPResolver
-''' if pr else '') + '''		}
-		podInfoProvider, err := podinfo.NewInformerProvider(
+''' if pr else '') + ('''			nriSets = nriIPResolver
+''' if overlay else '') + '''		}
+''' + ('''		localPodInformer, err := podinfo.NewLocalPodInformer(podInformer, localResolver)
+		if err != nil {
+			klog.Fatalf("Failed to create local pod informer: %v", err)
+		}
+''' if overlay else '') + '''		podInfoProvider, err := podinfo.NewInformerProvider(
 			podInformer,
 			informersFactory.Core().V1().Namespaces(),
 			nodeInformer,
@@ -85,6 +99,30 @@ if pr:
 			evaluators = append(evaluators, nriEvaluator)
 		}
 		policyEngine := networkpolicy.NewPolicyEngine(podInfoProvider, evaluators)
+''')
+
+if overlay:
+    swap('''			podInformer,
+			informersFactory.Networking().V1().NetworkPolicies(),
+''', '''			localPodInformer,
+			informersFactory.Networking().V1().NetworkPolicies(),
+''')
+    swap('''			go func() {
+				_ = networkPolicyController.Run(ctx)
+			}()
+''', '''			go func() {
+				_ = networkPolicyController.Run(ctx)
+			}()
+			if nriSets != nil {
+				syncSets := func(syncCtx context.Context) {
+					if err := networkPolicyController.SyncPodIPSets(syncCtx); err != nil {
+						klog.ErrorS(err, "syncing nftables pod IP sets failed")
+					}
+				}
+				nriSets.SetOnChange(syncSets)
+				// Catch any sandbox change that raced between initial sync and SetOnChange.
+				syncSets(ctx)
+			}
 ''')
 
 if strict:

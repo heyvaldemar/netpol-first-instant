@@ -25,10 +25,11 @@ case "${OUT:-}" in *..* | /* | *[!A-Za-z0-9._/-]*) echo "OUT must be a relative 
 # KINDNETD: empty is the kindnetd image kind ships. base and pr458 are the two
 # kindnetd images kindnetd/Dockerfile builds, with kube-network-policies' NRI
 # resolver switched on, at the commit a pull request branched from and at its head;
+# base465 and pr465 are the same pair for pull request 465;
 # the -strict ones have the controller's StrictMode on as well.
 # The caller has loaded the image as netpol-kindnetd:<name> into the local Docker.
 KINDNETD="${KINDNETD:-}"
-case "$KINDNETD" in "" | base | pr458 | base-strict | pr458-strict) ;; *) echo "unknown KINDNETD: $KINDNETD" >&2; exit 2 ;; esac
+case "$KINDNETD" in "" | base | pr458 | base-strict | pr458-strict | base465 | pr465 | base465-strict | pr465-strict) ;; *) echo "unknown KINDNETD: $KINDNETD" >&2; exit 2 ;; esac
 case "$CNI" in kindnet | kindnet-gvisor) ;; *) if [ -n "$KINDNETD" ]; then echo "KINDNETD is for kindnet only" >&2; exit 2; fi ;; esac
 LABEL="$CNI${KINDNETD:+-$KINDNETD}"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -90,6 +91,15 @@ if [ -n "$KINDNETD" ]; then
   kind load docker-image "$img" --name "$CLUSTER" >/dev/null
   kubectl -n kube-system patch ds/kindnet -p \
     "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"kindnet-cni\",\"image\":\"$img\",\"imagePullPolicy\":\"Never\"}]}}}}" >/dev/null
+  # Pull request 465 asks for the host's /var/run/netns in the agent: without it
+  # the resolver skips every pod that ran before it connected. Its base gets the
+  # same mount, so the commit is the only difference between the two.
+  case "$KINDNETD" in
+    *465*)
+      kubectl -n kube-system patch ds/kindnet -p \
+        '{"spec":{"template":{"spec":{"volumes":[{"name":"netns","hostPath":{"path":"/var/run/netns","type":"DirectoryOrCreate"}}],"containers":[{"name":"kindnet-cni","volumeMounts":[{"name":"netns","mountPath":"/var/run/netns","mountPropagation":"HostToContainer"}]}]}}}}' >/dev/null
+      ;;
+  esac
   kubectl -n kube-system rollout status ds/kindnet --timeout=3m
   {
     echo "kindnetd=$KINDNETD"
@@ -105,6 +115,14 @@ if [ -n "$KINDNETD" ]; then
     sleep 2
   done
   echo "nri=$nri" >> "$OUT/env.txt"
+  case "$KINDNETD" in
+    *465*)
+      case "$klog" in
+        *"is /var/run/netns mounted?"*) echo "netns=unseen" >> "$OUT/env.txt" ;;
+        *) echo "netns=mounted" >> "$OUT/env.txt" ;;
+      esac
+      ;;
+  esac
   log "NRI plugin: $nri"
 fi
 

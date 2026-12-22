@@ -7,7 +7,9 @@
 #   docker build --build-arg VARIANT=base  --build-arg KNP_FETCH=<sha> --build-arg KNP_REV=<sha> kindnetd
 #   docker build --build-arg VARIANT=pr458 --build-arg KNP_FETCH=refs/pull/458/head --build-arg KNP_REV=<sha> kindnetd
 #
-# VARIANT base-strict and pr458-strict are the same two with the controller's
+# base465 and pr465 are the same pair for pull request 465, which supersedes 458.
+#
+# VARIANT <name>-strict is the same build with the controller's
 # StrictMode on, as kube-network-policies' own binary runs it.
 #
 # KNP_FETCH is what to fetch from kubernetes-sigs/kube-network-policies, KNP_REV

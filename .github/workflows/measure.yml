@@ -8,12 +8,13 @@ on:
           What to measure, as a JSON list of {"cni": ..., "kindnetd": ...}. kindnetd is for
           kindnet and kindnet-gvisor only: left out it is the image kind ships; "base" and "pr458" are
           the rebuilds of kindnetd/Dockerfile with kube-network-policies' NRI resolver on, at the
-          commit pull request 458 branched from and at its head
+          commit pull request 458 branched from and at its head; "base465" and "pr465" are the
+          same pair for pull request 465
         default: '[{"cni": "kindnet"}, {"cni": "calico"}, {"cni": "cilium"}]'
       builds:
         description: >-
           The kindnetd variants to build, as a JSON list, for the arms that name one:
-          base, pr458, and base-strict, pr458-strict with the controller's StrictMode on
+          base, pr458, base465, pr465, and each with -strict for the controller's StrictMode on
         default: '["base", "pr458"]'
       runs:
         description: Run numbers, as a JSON list (one fresh cluster each)
@@ -32,6 +33,12 @@ on:
       pr_rev:
         description: kube-network-policies pull request 458's head commit (kindnetd "pr458"); the build fails if the pull request has moved
         default: 02985d1405b1856dcaeb378e8700a7619a2da857
+      base465_rev:
+        description: kube-network-policies commit pull request 465 branched from (kindnetd "base465")
+        default: 877f9aeeacc4a402c4bbc3d4881046e969f87bc3
+      pr465_rev:
+        description: kube-network-policies pull request 465's head commit (kindnetd "pr465"); the build fails if the pull request has moved
+        default: 32eba68f4c904609c693ec6194db51f0d5010070
 
 permissions:
   contents: read
@@ -58,14 +65,18 @@ jobs:
           VARIANT: ${{ matrix.variant }}
           BASE_REV: ${{ inputs.base_rev }}
           PR_REV: ${{ inputs.pr_rev }}
+          BASE465_REV: ${{ inputs.base465_rev }}
+          PR465_REV: ${{ inputs.pr465_rev }}
         run: |
-          for rev in "$BASE_REV" "$PR_REV"; do
+          for rev in "$BASE_REV" "$PR_REV" "$BASE465_REV" "$PR465_REV"; do
             case "$rev" in *[!0-9a-f]* | "") echo "::error::not a commit: $rev"; exit 1 ;; esac
             [ "${#rev}" -eq 40 ] || { echo "::error::not a full commit: $rev"; exit 1; }
           done
           case "$VARIANT" in
             base | base-strict) fetch="$BASE_REV"; rev="$BASE_REV" ;;
             pr458 | pr458-strict) fetch=refs/pull/458/head; rev="$PR_REV" ;;
+            base465 | base465-strict) fetch="$BASE465_REV"; rev="$BASE465_REV" ;;
+            pr465 | pr465-strict) fetch=refs/pull/465/head; rev="$PR465_REV" ;;
             *) echo "::error::unknown kindnetd variant: $VARIANT"; exit 1 ;;
           esac
           docker build --progress=plain -t "netpol-kindnetd:$VARIANT" \

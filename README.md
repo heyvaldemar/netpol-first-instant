@@ -32,8 +32,10 @@ gh workflow run measure.yml -f runs='[1]' -f arms='[
 
 `base` is the commit [kubernetes-sigs/kube-network-policies#458](https://github.com/kubernetes-sigs/kube-network-policies/pull/458)
 branched from, `pr458` its head; the build fails if the pull request has moved
-from the commit the run was told to expect. `base-strict` and `pr458-strict`
-(list them in the `builds` input) are the same two with the controller's
+from the commit the run was told to expect. `base465` and `pr465` are the same
+pair for [#465](https://github.com/kubernetes-sigs/kube-network-policies/pull/465),
+which supersedes it; both also mount the node's `/var/run/netns` into kindnetd.
+Any of them with `-strict` (list them in the `builds` input) has the controller's
 StrictMode on, which kindnetd leaves off and kube-network-policies' own binary
 turns on. A run whose kindnetd never reached the container runtime, or whose
 strict-mode kindnetd never enforced on existing connections, is not counted.
