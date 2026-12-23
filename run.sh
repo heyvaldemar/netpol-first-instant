@@ -26,10 +26,12 @@ case "${OUT:-}" in *..* | /* | *[!A-Za-z0-9._/-]*) echo "OUT must be a relative 
 # kindnetd images kindnetd/Dockerfile builds, with kube-network-policies' NRI
 # resolver switched on, at the commit a pull request branched from and at its head;
 # base465 and pr465 are the same pair for pull request 465;
+# kind4341 is kindnetd as kind's main has it since its pull request 4341, which
+# asks for no NRI, and kind4341-nri the same with the opt-in applied;
 # the -strict ones have the controller's StrictMode on as well.
 # The caller has loaded the image as netpol-kindnetd:<name> into the local Docker.
 KINDNETD="${KINDNETD:-}"
-case "$KINDNETD" in "" | base | pr458 | base-strict | pr458-strict | base465 | pr465 | base465-strict | pr465-strict) ;; *) echo "unknown KINDNETD: $KINDNETD" >&2; exit 2 ;; esac
+case "$KINDNETD" in "" | base | pr458 | base-strict | pr458-strict | base465 | pr465 | base465-strict | pr465-strict | kind4341 | kind4341-nri) ;; *) echo "unknown KINDNETD: $KINDNETD" >&2; exit 2 ;; esac
 case "$CNI" in kindnet | kindnet-gvisor) ;; *) if [ -n "$KINDNETD" ]; then echo "KINDNETD is for kindnet only" >&2; exit 2; fi ;; esac
 LABEL="$CNI${KINDNETD:+-$KINDNETD}"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -95,7 +97,7 @@ if [ -n "$KINDNETD" ]; then
   # the resolver skips every pod that ran before it connected. Its base gets the
   # same mount, so the commit is the only difference between the two.
   case "$KINDNETD" in
-    *465*)
+    *465* | kind4341-nri)
       kubectl -n kube-system patch ds/kindnet -p \
         '{"spec":{"template":{"spec":{"volumes":[{"name":"netns","hostPath":{"path":"/var/run/netns","type":"DirectoryOrCreate"}}],"containers":[{"name":"kindnet-cni","volumeMounts":[{"name":"netns","mountPath":"/var/run/netns","mountPropagation":"HostToContainer"}]}]}}}}' >/dev/null
       ;;
@@ -114,9 +116,13 @@ if [ -n "$KINDNETD" ]; then
     case "$klog" in *"Synchronized state with the runtime"*) nri=connected; break ;; esac
     sleep 2
   done
+  # kind's own code never asks for the runtime, so for it "absent" is what is measured.
+  if [ "$KINDNETD" = kind4341 ]; then
+    case "$nri" in absent) nri=not-wired ;; *) nri=unexpected ;; esac
+  fi
   echo "nri=$nri" >> "$OUT/env.txt"
   case "$KINDNETD" in
-    *465*)
+    *465* | kind4341-nri)
       case "$klog" in
         *"is /var/run/netns mounted?"*) echo "netns=unseen" >> "$OUT/env.txt" ;;
         *) echo "netns=mounted" >> "$OUT/env.txt" ;;

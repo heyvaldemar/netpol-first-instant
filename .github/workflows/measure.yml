@@ -9,12 +9,14 @@ on:
           kindnet and kindnet-gvisor only: left out it is the image kind ships; "base" and "pr458" are
           the rebuilds of kindnetd/Dockerfile with kube-network-policies' NRI resolver on, at the
           commit pull request 458 branched from and at its head; "base465" and "pr465" are the
-          same pair for pull request 465
+          same pair for pull request 465; "kind4341" is kindnetd as kind's main has it since
+          its pull request 4341, and "kind4341-nri" the same with the opt-in applied
         default: '[{"cni": "kindnet"}, {"cni": "calico"}, {"cni": "cilium"}]'
       builds:
         description: >-
           The kindnetd variants to build, as a JSON list, for the arms that name one:
-          base, pr458, base465, pr465, and each with -strict for the controller's StrictMode on
+          base, pr458, base465, pr465, and each with -strict for the controller's StrictMode on;
+          kind4341 and kind4341-nri
         default: '["base", "pr458"]'
       runs:
         description: Run numbers, as a JSON list (one fresh cluster each)
@@ -67,7 +69,11 @@ jobs:
           PR_REV: ${{ inputs.pr_rev }}
           BASE465_REV: ${{ inputs.base465_rev }}
           PR465_REV: ${{ inputs.pr465_rev }}
+          # The merge of kind's pull request 4341, and the commit tagged v1.2.0 that it asks for.
+          KIND4341_REV: 17185adf67cb4ad4e9ed0e54e183fe4c321ab645
+          KNP120_REV: 02bde0f88c2d0c20450229d8bc5814a7096ba885
         run: |
+          kind=()
           for rev in "$BASE_REV" "$PR_REV" "$BASE465_REV" "$PR465_REV"; do
             case "$rev" in *[!0-9a-f]* | "") echo "::error::not a commit: $rev"; exit 1 ;; esac
             [ "${#rev}" -eq 40 ] || { echo "::error::not a full commit: $rev"; exit 1; }
@@ -77,9 +83,11 @@ jobs:
             pr458 | pr458-strict) fetch=refs/pull/458/head; rev="$PR_REV" ;;
             base465 | base465-strict) fetch="$BASE465_REV"; rev="$BASE465_REV" ;;
             pr465 | pr465-strict) fetch=refs/pull/465/head; rev="$PR465_REV" ;;
+            kind4341 | kind4341-nri)
+              fetch=refs/tags/v1.2.0; rev="$KNP120_REV"; kind=(--build-arg "KIND_REV=$KIND4341_REV") ;;
             *) echo "::error::unknown kindnetd variant: $VARIANT"; exit 1 ;;
           esac
-          docker build --progress=plain -t "netpol-kindnetd:$VARIANT" \
+          docker build --progress=plain -t "netpol-kindnetd:$VARIANT" "${kind[@]}" \
             --build-arg "VARIANT=$VARIANT" --build-arg "KNP_FETCH=$fetch" --build-arg "KNP_REV=$rev" kindnetd
           mkdir -p image
           docker save -o "image/kindnetd-$VARIANT.tar" "netpol-kindnetd:$VARIANT"
