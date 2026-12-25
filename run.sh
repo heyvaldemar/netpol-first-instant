@@ -28,12 +28,16 @@ case "${OUT:-}" in *..* | /* | *[!A-Za-z0-9._/-]*) echo "OUT must be a relative 
 # base465 and pr465 are the same pair for pull request 465;
 # kind4341 is kindnetd as kind's main has it since its pull request 4341, which
 # asks for no NRI, and kind4341-nri the same with the opt-in applied;
+# kind4342 is kindnetd as kind's pull request 4342 has it, with a resolver of its own;
 # the -strict ones have the controller's StrictMode on as well.
 # The caller has loaded the image as netpol-kindnetd:<name> into the local Docker.
 KINDNETD="${KINDNETD:-}"
-case "$KINDNETD" in "" | base | pr458 | base-strict | pr458-strict | base465 | pr465 | base465-strict | pr465-strict | kind4341 | kind4341-nri) ;; *) echo "unknown KINDNETD: $KINDNETD" >&2; exit 2 ;; esac
+case "$KINDNETD" in "" | base | pr458 | base-strict | pr458-strict | base465 | pr465 | base465-strict | pr465-strict | kind4341 | kind4341-nri | kind4342) ;; *) echo "unknown KINDNETD: $KINDNETD" >&2; exit 2 ;; esac
 case "$CNI" in kindnet | kindnet-gvisor) ;; *) if [ -n "$KINDNETD" ]; then echo "KINDNETD is for kindnet only" >&2; exit 2; fi ;; esac
-LABEL="$CNI${KINDNETD:+-$KINDNETD}"
+# BURST=1 starts the first-instant pods all at once instead of one after another.
+BURST="${BURST:-}"
+case "$BURST" in "" | 1) ;; *) echo "BURST is 1 or empty" >&2; exit 2 ;; esac
+LABEL="$CNI${KINDNETD:+-$KINDNETD}${BURST:+-burst}"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 OUT="$(mkdir -p "$ROOT/${OUT:-out/$LABEL}" && cd "$ROOT/${OUT:-out/$LABEL}" && pwd)"
 CLUSTER=probe
@@ -101,6 +105,10 @@ if [ -n "$KINDNETD" ]; then
       kubectl -n kube-system patch ds/kindnet -p \
         '{"spec":{"template":{"spec":{"volumes":[{"name":"netns","hostPath":{"path":"/var/run/netns","type":"DirectoryOrCreate"}}],"containers":[{"name":"kindnet-cni","volumeMounts":[{"name":"netns","mountPath":"/var/run/netns","mountPropagation":"HostToContainer"}]}]}}}}' >/dev/null
       ;;
+    kind4342) # the mount, as the pull request adds it to kind's own manifest
+      kubectl -n kube-system patch ds/kindnet -p \
+        '{"spec":{"template":{"spec":{"volumes":[{"name":"netns","hostPath":{"path":"/var/run/netns"}}],"containers":[{"name":"kindnet-cni","volumeMounts":[{"name":"netns","mountPath":"/var/run/netns","readOnly":true,"mountPropagation":"HostToContainer"}]}]}}}}' >/dev/null
+      ;;
   esac
   kubectl -n kube-system rollout status ds/kindnet --timeout=3m
   {
@@ -110,8 +118,10 @@ if [ -n "$KINDNETD" ]; then
   } >> "$OUT/env.txt"
   # A kindnetd that never reached the runtime falls back to the apiserver's view
   # of the pods, which is the release's behaviour: such a run measures nothing.
-  nri=absent
-  for _ in $(seq 1 30); do
+  # kind4342 connects only once a first NetworkPolicy exists, so it is asked below.
+  nri=absent tries=30
+  if [ "$KINDNETD" = kind4342 ]; then nri=later tries=0; fi
+  for _ in $(seq 1 "$tries"); do
     klog="$(kubectl -n kube-system logs ds/kindnet 2>/dev/null || true)"
     case "$klog" in *"Synchronized state with the runtime"*) nri=connected; break ;; esac
     sleep 2
@@ -120,7 +130,7 @@ if [ -n "$KINDNETD" ]; then
   if [ "$KINDNETD" = kind4341 ]; then
     case "$nri" in absent) nri=not-wired ;; *) nri=unexpected ;; esac
   fi
-  echo "nri=$nri" >> "$OUT/env.txt"
+  if [ "$nri" != later ]; then echo "nri=$nri" >> "$OUT/env.txt"; fi
   case "$KINDNETD" in
     *465* | kind4341-nri)
       case "$klog" in
@@ -324,6 +334,18 @@ if [ -z "$settled" ]; then
 fi
 echo "${settled:-never}" > "$OUT/settled.tries"
 
+if [ "$KINDNETD" = kind4342 ]; then
+  nri=absent netns=mounted
+  for _ in $(seq 1 30); do
+    klog="$(kubectl -n kube-system logs ds/kindnet 2>/dev/null || true)"
+    case "$klog" in *"Synchronized NRI resolver state"*) nri=connected; break ;; esac
+    sleep 2
+  done
+  case "$klog" in *"is /var/run/netns mounted?"*) netns=unseen ;; esac
+  echo "nri=$nri netns=$netns" >> "$OUT/env.txt"
+  log "NRI resolver: $nri, network namespaces: $netns"
+fi
+
 # --- pods that send from their first instant ---------------------------------------
 ( kubectl get pods -n probe --watch --output-watch-events \
     -o jsonpath='{.type}{" "}{.object.metadata.name}{" "}{.object.status.podIP}{" "}{.object.status.phase}{"\n"}' 2>/dev/null |
@@ -350,6 +372,12 @@ run_pod() {  # name namespace gated
 run_pod control-1 control 0
 n=0; g=0
 total=$((PODS + GATED))
+if [ -n "$BURST" ]; then
+  starts=()
+  for i in $(seq 1 "$PODS"); do run_pod "first-$i" probe 0 & starts+=("$!"); done
+  wait "${starts[@]}"
+  n="$PODS" total="$GATED"
+fi
 for i in $(seq 1 "$total"); do
   # Spread the gated pods among the others: every third pod while both remain.
   if [ "$g" -lt "$GATED" ] && { [ $((i % 3)) -eq 0 ] || [ "$n" -ge "$PODS" ]; }; then

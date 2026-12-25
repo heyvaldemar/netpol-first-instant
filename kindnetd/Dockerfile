@@ -14,6 +14,10 @@
 # is the same tree with wire_kind4341.py's opt-in applied. Both need
 # --build-arg KIND_REV=<that merge commit>.
 #
+# kind4342 is kindnetd as kind's pull request 4342 has it, which speaks NRI
+# with no new module: that commit's source, go.mod and go.sum, unchanged, with
+# KIND_REV=<that commit>. The build fails if it had to touch any of them.
+#
 # VARIANT <name>-strict is the same build with the controller's
 # StrictMode on, as kube-network-policies' own binary runs it.
 #
@@ -45,17 +49,18 @@ RUN git init -q . \
 COPY wire_nri.py wire_kind4341.py /
 WORKDIR /kind/images/kindnetd
 RUN case "$VARIANT" in \
-      kind4341) ;; \
+      kind4341 | kind4342) ;; \
       kind4341-nri) python3 /wire_kind4341.py cmd/kindnetd/main.go ;; \
       *) python3 /wire_nri.py "$VARIANT" cmd/kindnetd/main.go ;; \
     esac && git -C /kind diff -U1
 ENV CGO_ENABLED=0 GOFLAGS=-mod=mod GOTOOLCHAIN=local
 RUN case "$VARIANT" in \
-      kind4341*) grep -q "sigs.k8s.io/kube-network-policies v1.2.0$" go.mod ;; \
+      kind4341* | kind4342) grep -q "sigs.k8s.io/kube-network-policies v1.2.0$" go.mod ;; \
       *) go mod edit -replace=sigs.k8s.io/kube-network-policies=/knp ;; \
     esac \
- && if [ "$VARIANT" != kind4341 ]; then go mod tidy; fi \
+ && case "$VARIANT" in kind4341 | kind4342) ;; *) go mod tidy ;; esac \
  && go build -trimpath -o /kindnetd ./cmd/kindnetd \
+ && if [ "$VARIANT" = kind4342 ]; then git -C /kind diff --exit-code; fi \
  && sha256sum /kindnetd \
  && go version -m /kindnetd | grep -E 'kube-network-policies|containerd/nri'
 

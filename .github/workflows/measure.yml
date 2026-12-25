@@ -10,13 +10,14 @@ on:
           the rebuilds of kindnetd/Dockerfile with kube-network-policies' NRI resolver on, at the
           commit pull request 458 branched from and at its head; "base465" and "pr465" are the
           same pair for pull request 465; "kind4341" is kindnetd as kind's main has it since
-          its pull request 4341, and "kind4341-nri" the same with the opt-in applied
+          its pull request 4341, "kind4341-nri" the same with the opt-in applied, and "kind4342"
+          kindnetd as that pull request has it. "burst": true starts the pods all at once
         default: '[{"cni": "kindnet"}, {"cni": "calico"}, {"cni": "cilium"}]'
       builds:
         description: >-
           The kindnetd variants to build, as a JSON list, for the arms that name one:
           base, pr458, base465, pr465, and each with -strict for the controller's StrictMode on;
-          kind4341 and kind4341-nri
+          kind4341, kind4341-nri and kind4342
         default: '["base", "pr458"]'
       runs:
         description: Run numbers, as a JSON list (one fresh cluster each)
@@ -71,6 +72,8 @@ jobs:
           PR465_REV: ${{ inputs.pr465_rev }}
           # The merge of kind's pull request 4341, and the commit tagged v1.2.0 that it asks for.
           KIND4341_REV: 17185adf67cb4ad4e9ed0e54e183fe4c321ab645
+          # The head of kind's pull request 4342 on 25 December 2026; its base is the merge of 4341.
+          KIND4342_REV: c358486d5a07d5ebe2232de658fddca1f35c9167
           KNP120_REV: 02bde0f88c2d0c20450229d8bc5814a7096ba885
         run: |
           kind=()
@@ -85,6 +88,8 @@ jobs:
             pr465 | pr465-strict) fetch=refs/pull/465/head; rev="$PR465_REV" ;;
             kind4341 | kind4341-nri)
               fetch=refs/tags/v1.2.0; rev="$KNP120_REV"; kind=(--build-arg "KIND_REV=$KIND4341_REV") ;;
+            kind4342)
+              fetch=refs/tags/v1.2.0; rev="$KNP120_REV"; kind=(--build-arg "KIND_REV=$KIND4342_REV") ;;
             *) echo "::error::unknown kindnetd variant: $VARIANT"; exit 1 ;;
           esac
           docker build --progress=plain -t "netpol-kindnetd:$VARIANT" "${kind[@]}" \
@@ -99,13 +104,13 @@ jobs:
           retention-days: 7
 
   measure:
-    name: ${{ matrix.arm.cni }}${{ matrix.arm.kindnetd && format('-{0}', matrix.arm.kindnetd) || '' }} ${{ matrix.run }}
+    name: ${{ matrix.arm.cni }}${{ matrix.arm.kindnetd && format('-{0}', matrix.arm.kindnetd) || '' }}${{ matrix.arm.burst && '-burst' || '' }} ${{ matrix.run }}
     needs: build
     if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      LABEL: ${{ matrix.arm.cni }}${{ matrix.arm.kindnetd && format('-{0}', matrix.arm.kindnetd) || '' }}
+      LABEL: ${{ matrix.arm.cni }}${{ matrix.arm.kindnetd && format('-{0}', matrix.arm.kindnetd) || '' }}${{ matrix.arm.burst && '-burst' || '' }}
     strategy:
       fail-fast: false
       # The account runs other repositories' CI too: leave it room.
@@ -131,6 +136,7 @@ jobs:
         env:
           CNI: ${{ matrix.arm.cni }}
           KINDNETD: ${{ matrix.arm.kindnetd }}
+          BURST: ${{ matrix.arm.burst && '1' || '' }}
           OUT: out/${{ env.LABEL }}-${{ matrix.run }}
           PODS: ${{ inputs.pods }}
           GATED: ${{ inputs.gated }}
